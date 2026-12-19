@@ -307,8 +307,21 @@ function saveState(s) {
   fs.writeFileSync(STATE_PATH, JSON.stringify(s, null, 2), 'utf8')
 }
 
+// 计算手机笔记文件中本次新增的部分（文件版本变了，但只把真正新增的内容追加进日志）
+function appendedDelta(prev, next) {
+  const p = String(prev || '')
+  const n = String(next || '')
+  if (!p) return n.trim()
+  if (n === p) return ''
+  if (n.startsWith(p)) return n.slice(p.length).trim()
+  // 文件被手工改过：用行级差集兜底，避免整份重放
+  const seen = new Set(p.split(/\r?\n/).map((x) => x.trim()).filter(Boolean))
+  return n.split(/\r?\n/).map((x) => x.trim()).filter(Boolean).filter((x) => !seen.has(x)).join('\n')
+}
+
 async function pullPhoneNotes(cfg) {
   const state = loadState()
+  if (!state.seenText) state.seenText = {}
   let dirs = []
   try {
     dirs = await ghList(cfg, `${cfg.packPrefix}/phone`)
@@ -336,9 +349,14 @@ async function pullPhoneNotes(cfg) {
     if (!file?.content) continue
     const text = Buffer.from(file.content, 'base64').toString('utf8').trim()
     if (text) {
-      const block = `\n\n## 来自手机 · ${entry.name}\n\n${text}\n`
-      fs.appendFileSync(dailyLog, block, 'utf8')
-      n++
+      const prev = state.seenText[entry.path] || ''
+      const delta = appendedDelta(prev, text)
+      if (delta) {
+        const block = `\n\n## 来自手机 · ${entry.name}\n\n${delta}\n`
+        fs.appendFileSync(dailyLog, block, 'utf8')
+        n++
+      }
+      state.seenText[entry.path] = text
     }
     state.processed[entry.sha] = { path: entry.path, at: new Date().toISOString() }
   }
